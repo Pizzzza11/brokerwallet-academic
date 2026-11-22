@@ -97,39 +97,25 @@ public final class TokenContractHelper {
     }
 
     /**
-     * Reads an ERC-20 balance with the signed dash {@code eth_call} path first, then falls back
-     * to the plain JSON-RPC endpoint. Signed calls are retried up to
-     * {@link TokenConfig#BALANCE_READ_MAX_ATTEMPTS} times.
+     * Reads an ERC-20 balance through the standard JSON-RPC eth_call endpoint.
+     * The signed dash path is intentionally not used here.
      */
     private static String queryBalanceRead(String contractAddress, String dataHex, String privateKey)
             throws Exception {
         Exception lastError = null;
         int attempts = TokenConfig.BALANCE_READ_MAX_ATTEMPTS;
+        String to = ChainAddressUtil.normalizeAddress(contractAddress);
         for (int i = 0; i < attempts; i++) {
             try {
-                String result = DashEthCall.signedCall(
-                        contractAddress,
-                        dataHex,
-                        privateKey,
-                        TokenConfig.BALANCE_ETH_CALL_TIMEOUT_MS);
+                String result = DashEthCall.directEthCall(
+                        ChainConfig.CHAIN_JSON_RPC_URL, to, dataHex);
                 if (!TextUtils.isEmpty(result)) {
                     return result;
                 }
             } catch (Exception e) {
                 lastError = e;
-                Log.w(TAG, "signed balanceOf attempt " + (i + 1) + " failed", e);
+                Log.w(TAG, "RPC balanceOf attempt " + (i + 1) + " failed", e);
             }
-        }
-        try {
-            String to = ChainAddressUtil.normalizeAddress(contractAddress);
-            String result = DashEthCall.directEthCall(ChainConfig.CHAIN_JSON_RPC_URL, to, dataHex);
-            if (!TextUtils.isEmpty(result)) {
-                Log.i(TAG, "balanceOf via RPC fallback succeeded");
-                return result;
-            }
-        } catch (Exception e) {
-            lastError = e;
-            Log.w(TAG, "RPC balanceOf fallback failed", e);
         }
         if (lastError != null) {
             throw lastError;
@@ -155,17 +141,16 @@ public final class TokenContractHelper {
 
     public static String queryViaSignedEthCall(String contractAddress, String dataHex, String privateKey)
             throws Exception {
-        return DashEthCall.signedCall(contractAddress, dataHex, privateKey);
-    }
-
-    /** Executes a generic signed dash {@code eth_call} for ERC-20 metadata or other read-only calls. */
-    public static String queryChainRead(String contractAddress, String dataHex, String privateKey)
-            throws Exception {
-        if (TextUtils.isEmpty(privateKey)) {
-            throw new IllegalArgumentException("privateKey required for dash eth_call");
-        }
         String to = ChainAddressUtil.normalizeAddress(contractAddress);
         String data = dataHex.startsWith("0x") || dataHex.startsWith("0X") ? dataHex : "0x" + dataHex;
-        return DashEthCall.signedCall(to, data, privateKey);
+        return DashEthCall.directEthCall(ChainConfig.CHAIN_JSON_RPC_URL, to, data);
+    }
+
+    /** Executes a generic standard JSON-RPC eth_call for ERC-20 metadata or other read-only calls. */
+    public static String queryChainRead(String contractAddress, String dataHex, String privateKey)
+            throws Exception {
+        String to = ChainAddressUtil.normalizeAddress(contractAddress);
+        String data = dataHex.startsWith("0x") || dataHex.startsWith("0X") ? dataHex : "0x" + dataHex;
+        return DashEthCall.directEthCall(ChainConfig.CHAIN_JSON_RPC_URL, to, data);
     }
 }

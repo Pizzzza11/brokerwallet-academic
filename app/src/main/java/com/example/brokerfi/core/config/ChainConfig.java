@@ -13,7 +13,7 @@ public final class ChainConfig {
     public static final boolean USE_DASH_CHAIN_ONLY = true;
     public static final boolean USE_SIGNED_CHAIN_READ = true;
 
-    public static final long LOCAL_CHAIN_ID = 4176L;
+    public static final long LOCAL_CHAIN_ID = 1051L;
 
     // The main contract address is placed here, and the business code should no longer read from the Holder or local variables.
     public static final String MAIN_CONTRACT_ADDRESS =

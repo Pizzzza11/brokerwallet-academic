@@ -8,6 +8,17 @@ import com.example.brokerfi.R;
 import com.example.brokerfi.core.config.ChainConfig;
 
 import org.json.JSONObject;
+import org.web3j.crypto.Credentials;
+import org.web3j.crypto.RawTransaction;
+import org.web3j.crypto.TransactionEncoder;
+import org.web3j.protocol.Web3j;
+import org.web3j.protocol.core.DefaultBlockParameterName;
+import org.web3j.protocol.core.methods.response.EthGetTransactionCount;
+import org.web3j.protocol.core.methods.response.EthSendTransaction;
+import org.web3j.protocol.http.HttpService;
+import org.web3j.utils.Numeric;
+
+import java.math.BigInteger;
 import com.example.brokerfi.core.security.SecurityUtil;
 import com.example.brokerfi.core.util.MyUtil;
 
@@ -39,6 +50,14 @@ public final class ChainTxHelper {
         if (TextUtils.isEmpty(privateKey) || TextUtils.isEmpty(contractAddress)) {
             return null;
         }
+
+        // Preferred path: sign a standard raw transaction locally and use eth_sendRawTransaction.
+        String rawHash = sendRawContractCall(
+                privateKey, contractAddress, dataHex, valueHex, gasLimitDec, gasPriceDec);
+        if (!TextUtils.isEmpty(rawHash)) {
+            return normalizeHash(rawHash);
+        }
+
         if (ChainConfig.useLocalBrokerChainNode()) {
             try {
                 String from = SecurityUtil.GetAddress(privateKey);
@@ -77,6 +96,95 @@ public final class ChainTxHelper {
         return null;
     }
 
+    /**
+     * Signs a legacy raw transaction locally and broadcasts it via the standard
+     * eth_sendRawTransaction endpoint. Returns null on failure so callers can
+     * fall back to the legacy gateway path.
+     */
+    private static String sendRawContractCall(
+            String privateKey,
+            String contractAddress,
+            String dataHex,
+            String valueHex,
+            String gasLimitDec,
+            String gasPriceDec) {
+        Web3j web3j = null;
+        try {
+            Credentials credentials = Credentials.create(privateKey);
+            web3j = Web3j.build(new HttpService(ChainConfig.CHAIN_JSON_RPC_URL));
+
+            String to = ChainAddressUtil.normalizeAddress(contractAddress);
+            if (!to.startsWith("0x")) {
+                to = "0x" + to;
+            }
+            String data = TextUtils.isEmpty(dataHex)
+                    ? "0x"
+                    : (dataHex.startsWith("0x") || dataHex.startsWith("0X") ? dataHex : "0x" + dataHex);
+
+            BigInteger nonce;
+            EthGetTransactionCount nonceResponse = web3j.ethGetTransactionCount(
+                    credentials.getAddress(), DefaultBlockParameterName.PENDING).send();
+            if (nonceResponse.hasError() || nonceResponse.getTransactionCount() == null) {
+                return null;
+            }
+            nonce = nonceResponse.getTransactionCount();
+
+            BigInteger gasLimit = parseDecimal(gasLimitDec, 1500000L);
+            BigInteger gasPrice = parseDecimal(gasPriceDec, 1000000000L);
+            BigInteger value = parseValue(valueHex);
+
+            RawTransaction rawTransaction = RawTransaction.createTransaction(
+                    nonce, gasPrice, gasLimit, to, value, data);
+            byte[] signed = TransactionEncoder.signMessage(
+                    rawTransaction, ChainConfig.LOCAL_CHAIN_ID, credentials);
+
+            EthSendTransaction response = web3j.ethSendRawTransaction(
+                    Numeric.toHexString(signed)).send();
+            if (response.hasError()) {
+                Log.w(TAG, "eth_sendRawTransaction error: " + response.getError().getMessage());
+                return null;
+            }
+            String hash = response.getTransactionHash();
+            return TextUtils.isEmpty(hash) ? null : normalizeHash(hash);
+        } catch (Exception e) {
+            Log.w(TAG, "raw contract send failed", e);
+            return null;
+        } finally {
+            if (web3j != null) {
+                try {
+                    web3j.shutdown();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private static BigInteger parseDecimal(String value, long fallback) {
+        if (TextUtils.isEmpty(value)) {
+            return BigInteger.valueOf(fallback);
+        }
+        try {
+            return new BigInteger(value.trim());
+        } catch (NumberFormatException e) {
+            return BigInteger.valueOf(fallback);
+        }
+    }
+
+    private static BigInteger parseValue(String valueHex) {
+        if (TextUtils.isEmpty(valueHex)) {
+            return BigInteger.ZERO;
+        }
+        String trimmed = valueHex.trim();
+        try {
+            if (trimmed.startsWith("0x") || trimmed.startsWith("0X")) {
+                return new BigInteger(trimmed.substring(2), 16);
+            }
+            return new BigInteger(trimmed);
+        } catch (NumberFormatException e) {
+            return BigInteger.ZERO;
+        }
+    }
+
     public static boolean waitReceiptSuccess(String txHash, String privateKey) throws InterruptedException {
         return waitReceiptStatus(txHash, privateKey) == ReceiptStatus.SUCCESS;
     }
@@ -109,13 +217,15 @@ public final class ChainTxHelper {
         if (TextUtils.isEmpty(txHash)) {
             return -1;
         }
+
+        // Raw transactions are confirmed through the standard JSON-RPC receipt.
+        int standard = queryStandardReceiptState(txHash);
+        if (standard >= 0) {
+            return standard;
+        }
+
+        // Fallback for transactions sent through the legacy signed gateway.
         try {
-            if (ChainConfig.useLocalBrokerChainNode()) {
-                if (BrokerChainLocalRpc.isReceiptSuccess(txHash)) {
-                    return 1;
-                }
-                return -1;
-            }
             if (!TextUtils.isEmpty(privateKey)) {
                 String hashBody = txHash.startsWith("0x") ? txHash.substring(2) : txHash;
                 String receiptJson = MyUtil.getTransactionReceipt(hashBody, privateKey);
@@ -137,6 +247,36 @@ public final class ChainTxHelper {
             }
         } catch (Exception e) {
             Log.w(TAG, "receipt check", e);
+        }
+        return -1;
+    }
+
+    private static int queryStandardReceiptState(String txHash) {
+        try {
+            com.google.gson.JsonObject receipt =
+                    BrokerChainLocalRpc.getTransactionReceipt(txHash);
+            if (receipt == null) {
+                return -1;
+            }
+            String blockNumber = receipt.has("blockNumber")
+                    ? receipt.get("blockNumber").getAsString() : "0x0";
+            String blockHash = receipt.has("blockHash")
+                    ? receipt.get("blockHash").getAsString() : "";
+            // eth_rpc returns a placeholder receipt for unknown hashes; ignore it.
+            if ("0x0".equals(blockNumber) || TextUtils.isEmpty(blockHash)
+                    || blockHash.matches("0x0+")) {
+                return -1;
+            }
+            String status = receipt.has("status")
+                    ? receipt.get("status").getAsString() : "";
+            if ("0x1".equals(status)) {
+                return 1;
+            }
+            if ("0x0".equals(status)) {
+                return 0;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "standard receipt check", e);
         }
         return -1;
     }

@@ -100,17 +100,26 @@ public final class BrokerSwapClient {
     }
     public String read(String key, String contract, String data) throws Exception {
         IOException failure = null;
+        String from = "0x" + SecurityUtil.GetAddress(key);
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("from", from);
+        call.put("to", contract);
+        call.put("data", data.startsWith("0x") || data.startsWith("0X") ? data : "0x" + data);
+        call.put("value", "0x0");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("jsonrpc", "2.0");
+        body.put("id", 1);
+        body.put("method", "eth_call");
+        body.put("params", Arrays.asList(call, "latest"));
         for (int attempt = 0; attempt < 2; attempt++) {
-        if(session!=null)session.check();
-        String uuid = UUID.randomUUID().toString();
-        String[] signature = SecurityUtil.signECDSA(key, contract + data + "0x0" + uuid);
-        CallReq request = new CallReq();
-        request.setPublicKey(SecurityUtil.getPublicKeyFromPrivateKey(key)); request.setRandomStr(uuid);
-        request.setTo(contract); request.setData(data); request.setValue("0x0");
-        request.setSign1(signature[0]); request.setSign2(signature[1]);
-        try { return requireReadHex(result(post(ChainConfig.getDashGatewayPostUrl("eth_call"), request, signedReads, true))); }
-        catch (TradeReadSession.Cancelled e) { throw e; }
-        catch (IOException e) { failure = e; }
+            if (session != null) session.check();
+            try {
+                return requireReadHex(result(post(ChainConfig.CHAIN_JSON_RPC_URL, body, http, true)));
+            } catch (TradeReadSession.Cancelled e) {
+                throw e;
+            } catch (IOException e) {
+                failure = e;
+            }
         }
         throw failure;
     }

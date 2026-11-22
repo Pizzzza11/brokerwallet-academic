@@ -93,24 +93,17 @@ public class NFTQueryUtil {
             java.util.concurrent.ExecutorService service = java.util.concurrent.Executors.newCachedThreadPool();
             service.execute(() -> {
                 try {
-                    String uuid = java.util.UUID.randomUUID().toString();
-                    com.example.brokerfi.core.blockchain.model.CallReq req = new com.example.brokerfi.core.blockchain.model.CallReq();
-
-                    // Use NFT contract address
+                    // Use NFT contract address, standard JSON-RPC eth_call.
                     String nftContractAddr = "0x382ca68b8133893fdf46170efd839c7703d9e9ae";
-                    String thedata = nftContractAddr + data + "0x0" + uuid;
-                    String[] sign = com.example.brokerfi.core.security.SecurityUtil.signECDSA(privateKey, thedata);
-
-                    req.setPublicKey(com.example.brokerfi.core.security.SecurityUtil.getPublicKeyFromPrivateKey(privateKey));
-                    req.setData(data);
-                    req.setRandomStr(uuid);
-                    req.setTo(nftContractAddr);  // Use NFT contract address
-                    req.setValue("0x0");
-                    req.setSign1(sign[0]);
-                    req.setSign2(sign[1]);
-
-                    byte[] bytes = com.example.brokerfi.core.network.HTTPUtil.doPost("eth_call", req);
-                    reference.set(new String(bytes));
+                    String from = privateKey == null || privateKey.isEmpty()
+                            ? null
+                            : "0x" + com.example.brokerfi.core.security.SecurityUtil.GetAddress(privateKey);
+                    String response = com.example.brokerfi.core.blockchain.DashEthCall.directEthCallRaw(
+                            com.example.brokerfi.core.config.ChainConfig.CHAIN_JSON_RPC_URL,
+                            from,
+                            nftContractAddr,
+                            data);
+                    reference.set(response);
                     latch.countDown();
                     return;
                 } catch (Exception e) {

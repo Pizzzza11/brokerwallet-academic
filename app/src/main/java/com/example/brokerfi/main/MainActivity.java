@@ -12,10 +12,13 @@ import android.app.AlertDialog;
 
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.SpannableString;
 import android.text.TextUtils;
 import android.text.Spanned;
@@ -35,6 +38,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.example.brokerfi.R;
+import com.example.brokerfi.core.blockchain.BrokerChainLocalRpc;
 import com.example.brokerfi.core.model.ReturnAccountState;
 import com.example.brokerfi.token.TokenDetailActivity;
 import com.example.brokerfi.main.menu.NavigationHelper;
@@ -55,6 +59,9 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import com.example.brokerfi.account.SelectAccountActivity;
 import com.example.brokerfi.brokerfi.BrokerActivity;
 import com.example.brokerfi.core.config.ApiConfig;
@@ -117,6 +124,19 @@ public class MainActivity extends AppCompatActivity {
     private volatile boolean flag = false;
     public static volatile boolean flag2 = true;
 
+    private static final long BALANCE_POLL_MS = 1000L;
+    private final Handler balanceHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean balanceInFlight = new AtomicBoolean(false);
+    private final ExecutorService balanceExecutor = Executors.newSingleThreadExecutor();
+    private volatile boolean balancePollingActive = false;
+    private final Runnable balanceTick = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            fetchAccountStatus();
+            balanceHandler.postDelayed(this, BALANCE_POLL_MS);
+        }
+    };
+
     private volatile int position=0;
 
     public  Spinner accountSpinner;
@@ -124,6 +144,9 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        balancePollingActive = false;
+        balanceHandler.removeCallbacksAndMessages(null);
+        balanceExecutor.shutdownNow();
         super.onDestroy();
         flag = true;
     }
@@ -464,21 +487,6 @@ public class MainActivity extends AppCompatActivity {
 
 
 
-        new Thread(()->{
-            while (true){
-                if(flag){
-                    break;
-                }
-                fetchAccountStatus();
-                try {
-                    Thread.sleep(1000);
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
-            }
-        }).start();
-
-        fetchAccountStatus();
         checkForUpdateAfterLogin();
     }
 
@@ -705,28 +713,50 @@ public class MainActivity extends AppCompatActivity {
                             }
                         });
                     } else {
-                        new Thread(()->{
-                            ReturnAccountState returnAccountState = null;
-                            try {
-                                returnAccountState=MyUtil.GetAddrAndBalance(privatekey);
-                                ReturnAccountState finalReturnAccountState = returnAccountState;
-                                final int reqOriginalIndex = currentOriginalIndex; // Save to final variable for use in lambda.
-                                runOnUiThread(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        String acc = StorageUtil.getCurrentAccount(MainActivity.this);
-                                        int currentAccountPos = (acc == null) ? 0 : Integer.parseInt(acc);
-                                        if (finalReturnAccountState !=null && reqOriginalIndex == currentAccountPos){
-                                            String balance = finalReturnAccountState.getBalance();
-                                            Log.d("balance:",balance);
-                                            updateAccountStatusText(balance, SecurityUtil.GetAddress(privatekey), false);
-                                        }
+                        // One in-flight balance request at a time. A new poll is skipped
+                        // while the previous request is still running.
+                        if (!balanceInFlight.compareAndSet(false, true)) {
+                            return;
+                        }
+                        final int reqOriginalIndex = currentOriginalIndex;
+                        final String reqAddress = address;
+                        try {
+                            balanceExecutor.execute(() -> {
+                                try {
+                                    String result = BrokerChainLocalRpc.jsonRpc(
+                                            "eth_getBalance",
+                                            Arrays.asList("0x" + reqAddress, "latest"));
+                                    if (TextUtils.isEmpty(result) || !result.startsWith("0x")) {
+                                        return;
                                     }
-                                });
-                            }catch (Exception e){
-                                e.printStackTrace();
-                            }
-                        }).start();
+                                    BigInteger wei = new BigInteger(result.substring(2), 16);
+                                    String balance = new BigDecimal(wei, 18)
+                                            .stripTrailingZeros().toPlainString();
+                                    runOnUiThread(() -> {
+                                        if (isFinishing() || isDestroyed() || !balancePollingActive) {
+                                            return;
+                                        }
+                                        String currentAccount = StorageUtil.getCurrentAccount(MainActivity.this);
+                                        int currentAccountPos = (currentAccount == null) ? 0 : Integer.parseInt(currentAccount);
+                                        if (reqOriginalIndex == currentAccountPos) {
+                                            boolean debuggable =
+                                                    (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+                                            if (debuggable) {
+                                                Log.d("balance:", balance);
+                                            }
+                                            updateAccountStatusText(balance, reqAddress, false);
+                                        }
+                                    });
+                                } catch (Exception e) {
+                                    Log.w("balance", "standard RPC balance query failed", e);
+                                } finally {
+                                    balanceInFlight.set(false);
+                                }
+                            });
+                        } catch (Exception e) {
+                            balanceInFlight.set(false);
+                            Log.w("balance", "balance worker rejected", e);
+                        }
                     }
                 }
             }
@@ -772,6 +802,16 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         refreshAssetSummary();
+        balancePollingActive = true;
+        balanceHandler.removeCallbacks(balanceTick);
+        balanceHandler.post(balanceTick);
+    }
+
+    @Override
+    protected void onPause() {
+        balancePollingActive = false;
+        balanceHandler.removeCallbacks(balanceTick);
+        super.onPause();
     }
 
     private void refreshAssetSummary() {

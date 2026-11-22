@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
+import com.example.brokerfi.core.blockchain.DashEthCall;
 import com.example.brokerfi.core.blockchain.model.CallReq;
 import com.example.brokerfi.core.blockchain.model.SendETHTXReq;
 import com.example.brokerfi.core.config.ChainConfig;
@@ -183,20 +184,15 @@ public class MyUtil {
         CountDownLatch latch = new CountDownLatch(1);
         service.execute(() -> {
         try {
-            String uuid = UUID.randomUUID().toString();
-            CallReq req = new CallReq();
-            String thedata = ChainConfig.MAIN_CONTRACT_ADDRESS + data + "0x0" + uuid;
-            String[] sign = SecurityUtil.signECDSA(privateKey, thedata);
-
-            req.setPublicKey(SecurityUtil.getPublicKeyFromPrivateKey(privateKey));
-            req.setData(data);
-            req.setRandomStr(uuid);
-            req.setTo(ChainConfig.MAIN_CONTRACT_ADDRESS);
-            req.setValue("0x0");
-            req.setSign1(sign[0]);
-            req.setSign2(sign[1]);
-            byte[] bytes = HTTPUtil.doPost("eth_call", req);
-            reference.set(new String(bytes));
+            String from = privateKey == null || privateKey.isEmpty()
+                    ? null
+                    : "0x" + SecurityUtil.GetAddress(privateKey);
+            String response = DashEthCall.directEthCallRaw(
+                    ChainConfig.CHAIN_JSON_RPC_URL,
+                    from,
+                    ChainConfig.MAIN_CONTRACT_ADDRESS,
+                    data);
+            reference.set(response);
             latch.countDown();
             return;
         } catch (Exception e) {

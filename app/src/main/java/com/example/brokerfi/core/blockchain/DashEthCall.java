@@ -152,10 +152,26 @@ public final class DashEthCall {
     }
 
     public static String directEthCall(String rpcUrl, String toAddress, String dataHex) throws Exception {
+        return extractResultHex(directEthCallRaw(rpcUrl, null, toAddress, dataHex));
+    }
+
+    public static String directEthCall(String rpcUrl, String fromAddress, String toAddress, String dataHex) throws Exception {
+        return extractResultHex(directEthCallRaw(rpcUrl, fromAddress, toAddress, dataHex));
+    }
+
+    /**
+     * Standard JSON-RPC eth_call. Returns the raw response body, which keeps the
+     * same {"result":"0x..."} shape callers already parse.
+     */
+    public static String directEthCallRaw(String rpcUrl, String fromAddress, String toAddress, String dataHex) throws Exception {
         String data = dataHex.startsWith("0x") || dataHex.startsWith("0X") ? dataHex : "0x" + dataHex;
         Map<String, Object> callObject = new LinkedHashMap<>();
+        if (!TextUtils.isEmpty(fromAddress)) {
+            callObject.put("from", fromAddress);
+        }
         callObject.put("to", toAddress);
         callObject.put("data", data);
+        callObject.put("value", "0x0");
         List<Object> params = Arrays.asList(callObject, "latest");
 
         Map<String, Object> body = new LinkedHashMap<>();
@@ -165,7 +181,7 @@ public final class DashEthCall {
         body.put("params", params);
 
         String jsonBody = com.example.brokerfi.core.network.GsonConverter.toJson(body);
-        return extractResultHex(postJson(rpcUrl, jsonBody));
+        return postJson(rpcUrl, jsonBody);
     }
 
     private static String normalizeValueHex(String valueHex) {
